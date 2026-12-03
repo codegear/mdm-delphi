@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <ProjectGuid>{6B0E3E2A-9B7B-4C46-9F2E-5D3B1C0A7A11}</ProjectGuid>
+    <ProjectVersion>18.3</ProjectVersion>
+    <FrameworkType>VCL</FrameworkType>
+    <MainSource>MDM.dpr</MainSource>
+    <Base>True</Base>
+    <Config Condition="'$(Config)'==''">Release</Config>
+    <Platform Condition="'$(Platform)'==''">Win32</Platform>
+    <TargetedPlatforms>1</TargetedPlatforms>
+    <AppType>Application</AppType>
+    <DCC_Namespace>System;System.Win;Data;Vcl;Vcl.Imaging;Vcl.Touch;Vcl.Samples;Winapi</DCC_Namespace>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Config)'=='Base' or '$(Base)'!=''">
+    <Base>true</Base>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Config)'=='Debug' or '$(Cfg_1)'!=''">
+    <Cfg_1>true</Cfg_1>
+    <CfgParent>Base</CfgParent>
+    <Base>true</Base>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Config)'=='Release' or '$(Cfg_2)'!=''">
+    <Cfg_2>true</Cfg_2>
+    <CfgParent>Base</CfgParent>
+    <Base>true</Base>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Base)'!=''">
+    <DCC_DcuOutput>dcu</DCC_DcuOutput>
+    <DCC_ExeOutput>bin</DCC_ExeOutput>
+    <DCC_UnitSearchPath>src;ui;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
+    <DCC_Define>DEBUG;$(DCC_Define)</DCC_Define>
+    <DCC_UsePackage>RESTComponents;vclactnband;vcltouch;vcl;vclx;vclie;vclimg;vclwinx;VclSmp;dbrtl;inetdb;soaprtl;DbxCommonDriver;xmlrtl;soapwinhttp;dbxcds;bindcomp;bindcompvcl;$(DCC_UsePackage)</DCC_UsePackage>
+    <Delphi_RuntimePackage>rtl;vcl;$(Delphi_RuntimePackage)</Delphi_RuntimePackage>
+    <SanitizedProjectName>MDM</SanitizedProjectName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Cfg_1)'!=''">
+    <DCC_Define>DEBUG;$(DCC_Define)</DCC_Define>
+    <DCC_Optimize>false</DCC_Optimize>
+    <DCC_GenerateStackFrames>true</DCC_GenerateStackFrames>
+    <DCC_DebugInfoInExe>true</DCC_DebugInfoInExe>
+    <DCC_RemoteDebug>true</DCC_RemoteDebug>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Cfg_2)'!=''">
+    <DCC_Define>RELEASE;$(DCC_Define)</DCC_Define>
+    <DCC_Optimize>true</DCC_Optimize>
+    <DCC_GenerateStackFrames>false</DCC_GenerateStackFrames>
+    <DCC_DebugInfoInExe>false</DCC_DebugInfoInExe>
+    <DCC_RemoteDebug>false</DCC_RemoteDebug>
+  </PropertyGroup>
+  <ItemGroup>
+    <DelphiCompile Include="$(MainSource)">
+      <MainSource>MainSource</MainSource>
+    </DelphiCompile>
+    <DCCReference Include="ui\MDM.Main.pas">
+      <Form>MainForm</Form>
+      <FormType>dfm</FormType>
+      <DesignClass>TMainForm</DesignClass>
+    </DCCReference>
+    <DCCReference Include="ui\MDM.AddDialog.pas"/>
+    <DCCReference Include="ui\MDM.OptionsDialog.pas"/>
+    <DCCReference Include="src\MDM.Types.pas"/>
+    <DCCReference Include="src\MDM.Planner.pas"/>
+    <DCCReference Include="src\MDM.Http.pas"/>
+    <DCCReference Include="src\MDM.Naming.pas"/>
+    <DCCReference Include="src\MDM.State.pas"/>
+    <DCCReference Include="src\MDM.Download.pas"/>
+    <DCCReference Include="src\MDM.Settings.pas"/>
+    <DCCReference Include="src\MDM.Format.pas"/>
+    <DCCReference Include="src\MDM.Url.pas"/>
+    <BuildConfiguration Include="Base">
+      <Key>Base</Key>
+    </BuildConfiguration>
+    <BuildConfiguration Include="Debug">
+      <Key>Cfg_1</Key>
+      <CfgParent>Base</CfgParent>
+    </BuildConfiguration>
+    <BuildConfiguration Include="Release">
+      <Key>Cfg_2</Key>
+      <CfgParent>Base</CfgParent>
+    </BuildConfiguration>
+  </ItemGroup>
+  <ProjectExtensions>
+    <Borland.Personality>Delphi.Personality.12</Borland.Personality>
+    <Borland.ProjectType>Application</Borland.ProjectType>
+  </ProjectExtensions>
+</Project>

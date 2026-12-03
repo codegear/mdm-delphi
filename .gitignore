@@ -1,0 +1,11 @@
+bin/
+dcu/
+*.dcu
+*.exe
+*.res
+!res/app.res
+*.identcache
+*.local
+*.dproj.local
+__history/
+tests/tmp/
