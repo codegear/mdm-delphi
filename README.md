@@ -1,220 +1,183 @@
-# MDM Delphi —— 多连接下载管理器（Rust → Delphi 移植）
+# MDM Delphi — Multi-Connection Download Manager (Rust → Delphi Port)
+Port the download engine core of Mister Download Manager (Rust, GPL-3.0) to Delphi 10.3 Rio / VCL / Win32, with a usable desktop interface.
 
-把 [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager)（Rust，GPL-3.0）
-的**下载引擎核心**移植到 **Delphi 10.3 Rio / VCL / Win32**，配一个可用的桌面界面。
+Verified on this machine: dcc32 33.0 (Delphi 10.3) compiles successfully; 136 unit tests + 4 real HTTP end-to-end tests all pass (multi-connection, single-connection fallback, pause/resume, file-change detection, including SHA-256 verification).
 
-已在本机验证：`dcc32` 33.0（Delphi 10.3）编译通过，136 项单元测试 + 4 项真实 HTTP
-端到端测试全部通过（多连接、单连接回退、暂停续传、文件变更检测，含 SHA-256 校验）。
-
----
-
-## 1. 快速开始
-
-```powershell
-# 编译 + 运行单元测试
+1. Quick Start
+powershell
+# Build + run unit tests
 powershell -ExecutionPolicy Bypass -File build.ps1
 
-# 编译 + 单元测试 + 端到端测试（需要 Node.js）
+# Build + unit tests + end-to-end tests (requires Node.js)
 powershell -ExecutionPolicy Bypass -File build.ps1 -E2E
 
-# 只跑测试
+# Run tests only
 powershell -ExecutionPolicy Bypass -File build.ps1 -Tests
-```
+Artifacts:
 
-产物：
+File	Description
+bin\MDM.exe	Main program (VCL)
+bin\Tests.exe	Unit tests (with --ui, also tests UI construction)
+bin\EngineTest.exe	Engine end-to-end tests (works with tools\range-server.js)
+You can also open MDM.dproj directly in RAD Studio (Release/Win32). src and ui are already in the search path; the main form ui\MDM.Main.dfm contains only basic properties—all controls are created in code.
 
-| 文件 | 说明 |
-|---|---|
-| `bin\MDM.exe` | 主程序（VCL） |
-| `bin\Tests.exe` | 单元测试（`--ui` 时连界面构造一起测） |
-| `bin\EngineTest.exe` | 引擎端到端测试（配合 `tools\range-server.js`） |
+2. Correspondence with the Original Rust Project
+Rust (crates/engine/src/)	Delphi Unit	Description
+planner.rs	src\MDM.Planner.pas	Dynamic segment planner, ported line by line (assign/claim/commit/release/absorb_next, 4 KB alignment, preemption grace)
+download.rs (main)	src\MDM.Download.pas	Probing, concurrent connections, offset-based disk writes, progress, retries, completion finalization
+download.rs (Options etc.)	src\MDM.Types.pas	Options, states, snapshots, error types
+state.rs	src\MDM.State.pas	<file>.mdm.json resume state, format identical to the Rust version (version 1)
+naming.rs	src\MDM.Naming.pas	Content-Disposition, RFC 5987, illegal characters, duplicate-name numbering
+net.rs / reqwest	src\MDM.Http.pas	HTTP(S) via WinHTTP: Range, If-Range, redirects, system proxy, TLS
+—	src\MDM.Url.pas	Lightweight URL parsing
+—	src\MDM.Format.pas	Size/speed/ETA/status text formatting
+crates/app (list, settings)	src\MDM.Settings.pas + ui\*	Download list and settings persistence, main window, dialogs
+The 
+.mdm.json
+ files written by the Rust 
+state.rs
+ and by this port can read each other, making cross-checking easy.
 
-也可以直接用 RAD Studio 打开 `MDM.dproj`（Release/Win32）。工程里 `src` 和 `ui`
-已在搜索路径中；主窗体 `ui\MDM.Main.dfm` 只放基本属性，控件全部由代码创建。
+3. How the Engine Works
+text
+Probe: GET + Range: bytes=0-0
+  ├─ 206 → Range supported, Content-Range gives total size
+  └─ 200 → Range not supported (use Content-Length; if absent, single-connection streaming write)
 
----
+Segmentation: Planner maintains a segment table covering [0, size)
+  ├─ New connection: take an idle segment; if none, split the largest segment in half
+  ├─ Connection on an adjacent segment hasn't received bytes yet → take over directly (IDM's approach)
+  └─ Connection Claims before writing to disk, Commits after writing (split point calculated from claimed position, never cuts into bytes being written)
 
-## 2. 与 Rust 原项目的对应关系
+Connections: one thread + one WinHTTP session per connection
+  ├─ Range: bytes=from-to, with If-Range (strong ETag, or Last-Modified)
+  ├─ Write while receiving: WriteFile to the corresponding offset of .mdm.part (no final merge)
+  ├─ Resume overlap verification: resend the 64 bytes before the breakpoint, compare with disk; mismatch means the file has changed
+  └─ Failures retried with exponential backoff; progress resets the retry budget
 
-| Rust（`crates/engine/src/`） | Delphi 单元 | 说明 |
-|---|---|---|
-| `planner.rs` | `src\MDM.Planner.pas` | 动态分段规划器，逐条移植（assign/claim/commit/release/absorb_next、4 KB 对齐、抢占宽限） |
-| `download.rs`（主干） | `src\MDM.Download.pas` | 探测、并发连接、按偏移写盘、进度、重试、完成收尾 |
-| `download.rs`（Options 等） | `src\MDM.Types.pas` | 选项、状态、快照、错误类型 |
-| `state.rs` | `src\MDM.State.pas` | `<文件>.mdm.json` 续传状态，**格式与 Rust 版一致**（version 1） |
-| `naming.rs` | `src\MDM.Naming.pas` | `Content-Disposition`、RFC 5987、非法字符、重名编号 |
-| `net.rs` / reqwest | `src\MDM.Http.pas` | 用 WinHTTP 实现 HTTP(S)：Range、If-Range、重定向、系统代理、TLS |
-| — | `src\MDM.Url.pas` | 轻量 URL 解析 |
-| — | `src\MDM.Format.pas` | 大小/速度/剩余时间/状态文字 |
-| `crates/app`（列表、设置） | `src\MDM.Settings.pas` + `ui\*` | 下载列表与设置的持久化、主窗口、对话框 |
+State: FlushFileBuffers every 2 seconds → atomic write of <file>.mdm.json
+Completion: verify size → delete state file → rename .mdm.part to final file
+Thread model: 1 supervisor thread + N connection threads. Only Snapshot (locked copy) is exposed externally; the UI thread polls with a 300 ms timer—no cross-thread callbacks, no UI handle leak risk.
 
-Rust 版 `state.rs` 写出的 `.mdm.json` 和本移植写出的可以互相读取，方便两边对照排查。
+Why WinHTTP
+Built into the system, uses SChannel, no need to distribute OpenSSL DLLs;
 
----
+Native support for Range/resume, HTTP/1.1 keep-alive, system proxy (IE settings), TLS 1.2/1.3;
 
-## 3. 引擎是怎么工作的
+Synchronous API naturally matches the "one request per connection" model.
 
-```
-探测：GET + Range: bytes=0-0
-  ├─ 206 → 支持分段，Content-Range 给出总大小
-  └─ 200 → 不支持分段（按 Content-Length；没有就单连接流式写入）
+State and Pause
+When pausing, the order is "first FlushFileBuffers → then write state → finally close file", ensuring the state file never records bytes not yet flushed to disk. On resume, read state first, then probe the server (with If-Range): a 200 response means the file has changed, and it reports "The file on the server has changed; cannot resume."
 
-分段：Planner 维护一张铺满 [0, size) 的分段表
-  ├─ 新连接：拿一个空闲分段；没有就把最大的分段对半切开
-  ├─ 相邻分段上的连接还没收到字节 → 直接接管（IDM 的做法）
-  └─ 连接写盘前先 Claim，写完 Commit（切分点从认领位置算，不会切到正在写的字节）
+4. Interface
+Toolbar: New Download, Start, Pause, Delete, Open Folder, Options
 
-连接：每条连接一个线程 + 一个 WinHTTP 会话
-  ├─ Range: bytes=from-to，带 If-Range（强 ETag，或 Last-Modified）
-  ├─ 边收边写：WriteFile 到 .mdm.part 的对应偏移（没有最后的合并）
-  ├─ 续传重叠校验：重发断点前 64 字节，与磁盘比对，不同即判定文件已变
-  └─ 失败按指数退避重试；有进展就重置重试预算
+List with 8 columns: File, Size, Downloaded, Progress, Speed, Remaining, Status, URL
 
-状态：每 2 秒 FlushFileBuffers → 原子写 <文件>.mdm.json
-完成：校验大小 → 删状态文件 → .mdm.part 重命名为最终文件
-```
+The Progress column is a progress bar (blue when in progress, green when complete), drawn via TListView CustomDraw; do not enable TListView.OwnerDraw: under OwnerDraw, VCL's default drawing only renders the first column's Caption, leaving all other columns blank (Vcl.ComCtrls' TCustomListView.DrawItem is just two lines: FillRect + TextOut(Caption))
 
-线程模型：**1 个监督线程 + N 个连接线程**。对外只暴露 `Snapshot`（加锁拷贝），
-界面线程用 300 ms 定时器轮询，不需要跨线程回调，也没有 UI 句柄泄漏风险。
+Bottom: progress bar for the selected task + status bar (task count, total speed, total progress)
 
-### 为什么用 WinHTTP
+Queue: concurrent download count is configurable (default 3); the rest queue
 
-- 系统自带、走 SChannel，**不需要随程序分发 OpenSSL DLL**；
-- 原生支持 Range/断点、HTTP/1.1 长连接、系统代理（IE 设置）、TLS 1.2/1.3；
-- 同步 API 与「一条连接一个请求」的模型天然对应。
+Double-click: complete → open file; failed → open "Details / Log" to see the reason; paused → resume
 
-### 状态与暂停
+Status column: on failure, the reason is written directly (e.g., "Failed: server rejected request (HTTP 404)"); during connection, shows elapsed seconds ("Connecting… (12 s)")—stalls are visible at a glance
 
-暂停时按「先 `FlushFileBuffers` → 再写状态 → 最后关文件」的顺序收尾，保证状态文件
-不会记录还没落盘的字节。恢复时先读状态、再探测服务器（带 `If-Range`）：服务器回 200
-说明文件已变，直接报「服务器上的文件已改变，无法续传」。
+Details / Log (menu "Download → Details / Log…", or double-click a failed task): URL, final URL, per-connection status, last 200 engine log entries (probe results, retry reasons, save path), one-click copy
 
----
+BitTorrent / magnet (new): .torrent files work directly; magnet is currently disabled (network/DHT unreliable, see below)
 
-## 4. 界面
+UI languages: Chinese / English / German, switchable in "Options" (default follows system); takes effect immediately without restart
 
-- 工具栏：新建下载、开始、暂停、删除、打开文件夹、选项
-- 列表 8 列：文件、大小、已下载、进度、速度、剩余、状态、地址
-  - **进度列是进度条**（进行中蓝色、完成绿色），用 TListView 的 CustomDraw 画；
-    **不能开 TListView.OwnerDraw**：VCL 在 OwnerDraw 下的默认绘制只画第一列 Caption，
-    其余列全是空白（Vcl.ComCtrls 的 TCustomListView.DrawItem 就两行：FillRect + TextOut(Caption)）
-- 底部：选中任务的进度条 + 状态栏（任务数、总速度、总进度）
-- 队列：同时下载任务数可设（默认 3），其余排队
-- 双击：完成→打开文件；失败→打开「详情 / 日志」看原因；暂停→继续
-- 状态列：失败时直接写出原因（如「失败：服务器拒绝请求（HTTP 404）」）；
-  连接阶段显示已等待秒数（「正在连接…(12 秒)」），卡住一眼可见
-- **详情 / 日志**（菜单「下载 → 详情 / 日志…」，或双击失败的任务）：地址、最终地址、
-  每条连接的状态、引擎最近 200 条日志（探测结果、重试原因、保存路径），可一键复制
-- **BitTorrent / magnet**（新增）：`.torrent` 可直接用；**magnet 目前关闭**（网络/DHT 不可靠，见下）
-- **界面语言：中文 / English / Deutsch**，在「选项」里切换（默认跟随系统），切换后立即生效、无需重启
-- 列表和设置存在 `%APPDATA%\MDM-Delphi\`（`downloads.json`、`settings.json`）
-- 退出时正在下载的任务会自动保存进度，下次启动显示为「已暂停」，点「开始」继续
+List and settings stored in %APPDATA%\MDM-Delphi\ (downloads.json, settings.json)
 
----
+On exit, in-progress tasks automatically save progress; next launch shows them as "Paused"—click "Start" to continue
 
-## 5. 与原版相比**没有**做的部分
+5. What Is Not Done Compared to the Original
+This is a runnable port starting point, not a complete replica. The Rust version also has:
 
-这是一个可运行的移植起点，不是完整复刻。Rust 版还有：
+FTP/FTPS, BitTorrent/magnet, video (yt-dlp/ffmpeg), galleries, debrid;
 
-- FTP/FTPS、BitTorrent/magnet、视频（yt-dlp/ffmpeg）、图库、去网盘（debrid）；
-- 浏览器扩展 + native messaging、单实例 IPC、远程控制、MCP、CLI/无界面模式；
-- 站点专用解析（Google Drive、MediaFire…）、Cloudflare 挑战处理、浏览器伪装连接；
-- 速度限制（令牌桶）、每主机学习连接上限、慢连接主动重连、代理 PAC、DNS over HTTPS；
-- 分类、计划任务、主题、86 种语言、崩溃报告、自绘整套 UI（egui）。
+Browser extension + native messaging, single-instance IPC, remote control, MCP, CLI/headless mode;
 
-有兴趣继续补的话，最自然的顺序是：**限速器 → 每主机连接上限 → FTP → 分类/队列规则**。
+Site-specific parsers (Google Drive, MediaFire…), Cloudflare challenge handling, browser-impersonating connections;
 
----
+Speed limiting (token bucket), per-host learned connection limits, proactive reconnect of slow connections, proxy PAC, DNS over HTTPS;
 
-## 6. 已知限制
+Categories, scheduled tasks, themes, 86 languages, crash reporting, fully custom-drawn UI (egui).
 
-- 暂停/停止是「异步」的：点暂停后连接线程可能还要几百毫秒才真正退出（最多 10 秒，
-  期间 `TDownload.IsBusy` 为真）。这期间点「开始」不会丢——引擎会记住这次请求，
-  等收尾结束自动继续，状态栏会提示「正在结束上一轮连接，稍后自动继续…」。
-- 暂停/停止要等当前 `WinHttpReadData` 返回（默认接收超时 30 秒）。正常传输时是即时的；
-  只有服务器长时间一个字节都不发时，暂停最多等一个超时。想更快可以调小
-  `TDownloadOptions.ReceiveTimeoutMs`。
-- 没有做单实例、托盘图标、拖放 URL、开机自启。
-- 断点续传依赖服务器支持 Range；不支持的服务器会退回单连接，且不能续传（与 Rust 版一致）。
-- 进度列是纯文本（十个方块 + 百分比），不做自绘；高 DPI 下列宽可能需要手动调一次。
+If you're interested in continuing, the most natural order is: rate limiter → per-host connection limit → FTP → categories/queue rules.
 
----
+6. Known Limitations
+Pause/stop is "asynchronous": after clicking Pause, connection threads may take a few hundred milliseconds to actually exit (up to 10 seconds, during which TDownload.IsBusy is true). Clicking "Start" during this window is not lost—the engine remembers the request and automatically continues when cleanup finishes; the status bar shows "Ending previous connection round, will continue automatically shortly…".
 
-## 7. 代码地图
+Pause/stop waits for the current WinHttpReadData to return (default receive timeout 30 seconds). During normal transfer it's immediate; only when the server sends no bytes for a long time can pause wait up to one timeout. To make it faster, reduce TDownloadOptions.ReceiveTimeoutMs.
 
-| 想改什么 | 看这里 |
-|---|---|
-| 分段策略（拆多细、何时抢占） | `src\MDM.Planner.pas` 的 `Assign` / `Claim` / `Commit` |
-| 探测、重试、完成收尾 | `src\MDM.Download.pas` 的 `Prepare` / `WorkerRun` / `ReceiveSegment` / `FinishDownload` |
-| 请求头、超时、代理、TLS | `src\MDM.Http.pas` |
-| 文件名规则 | `src\MDM.Naming.pas` |
-| 续传文件格式 | `src\MDM.State.pas` |
-| 列表/设置存储 | `src\MDM.Settings.pas` |
-| 界面 | `ui\MDM.Main.pas`（主窗体）、`ui\MDM.AddDialog.pas`、`ui\MDM.OptionsDialog.pas`、`ui\MDM.DetailsDialog.pas` |
-| 界面文案（中文/英/德） | `src\MDM.Lang.pas`：所有文字都在 `S` 表里，一行三门语言 |
-| 分块图 | `ui\MDM.SegmentBar.pas` |
+No single-instance, tray icon, URL drag-and-drop, or auto-start on boot.
 
-测试：
+Resume depends on server Range support; servers that don't support it fall back to a single connection and cannot resume (same as the Rust version).
 
-- `tests\Tests.dpr`：规划器（含 3000 步随机不变量检查，照搬 Rust 版用例）、命名、
-  续传状态、URL、格式化，`--ui` 时再验证三个窗体能构造、列表能刷新。
-- `tests\EngineTest.dpr` + `tools\range-server.js`：本地 Range 服务器（可模拟不支持分段、
-  限速、If-Range 不匹配），四种场景 + SHA-256 校验。
+The Progress column is plain text (ten blocks + percentage), no custom drawing; column widths may need a one-time manual adjustment under high DPI.
 
----
+7. Code Map
+What you want to change	Where to look
+Segmentation strategy (how finely to split, when to preempt)	Assign / Claim / Commit in src\MDM.Planner.pas
+Probing, retries, completion finalization	Prepare / WorkerRun / ReceiveSegment / FinishDownload in src\MDM.Download.pas
+Request headers, timeouts, proxy, TLS	src\MDM.Http.pas
+Filename rules	src\MDM.Naming.pas
+Resume file format	src\MDM.State.pas
+List/settings storage	src\MDM.Settings.pas
+UI	ui\MDM.Main.pas (main form), ui\MDM.AddDialog.pas, ui\MDM.OptionsDialog.pas, ui\MDM.DetailsDialog.pas
+UI text (Chinese/English/German)	src\MDM.Lang.pas: all text is in the S table, one line per language
+Segment map	ui\MDM.SegmentBar.pas
+Tests:
 
-## 8. 许可
+tests\Tests.dpr: planner (including a 3000-step random invariant check, ported from the Rust test cases), naming, resume state, URL, formatting; with --ui, additionally verifies the three forms can be constructed and the list can refresh.
 
-原项目 Mister Download Manager 是 **GPL-3.0**。本移植属于其衍生作品，同样以
-**GPL-3.0** 发布（见 `LICENSE`）。原项目版权归 Ahmed Nefzaoui 及贡献者所有。
+tests\EngineTest.dpr + tools\range-server.js: local Range server (can simulate no Range support, rate limiting, If-Range mismatch), four scenarios + SHA-256 verification.
 
----
+8. License
+The original project Mister Download Manager is GPL-3.0. This port is a derivative work and is likewise released under GPL-3.0 (see LICENSE). Original project copyright belongs to Ahmed Nefzaoui and contributors.
 
-## BitTorrent / magnet 支持范围
+BitTorrent / magnet Support Scope
+Implemented natively in Delphi (src\MDM.Bencode.pas, MDM.Torrent.pas, MDM.Tracker.pas, MDM.BT.pas, MDM.Dht.pas), with no third-party BT libraries or external programs.
 
-用 Delphi 原生实现（`src\MDM.Bencode.pas`、`MDM.Torrent.pas`、`MDM.Tracker.pas`、`MDM.BT.pas`、`MDM.Dht.pas`），
-不依赖任何第三方 BT 库或外部程序。
+Current status: magnet is disabled.
+The switch is in src\MDM.Types.pas: MDM_MAGNET_ENABLED = False.
+The reason is that on this network, DHT (pure UDP) finds too few nodes, making practical usability unstable;
+.torrent file downloads are unaffected (via tracker / direct peer, all TCP).
+To restore magnet: change the constant to True and recompile; no other code changes needed;
+add the -WithMagnet parameter to the end-to-end tests accordingly.
 
-> **当前状态：magnet 已关闭。**
-> 开关在 `src\MDM.Types.pas`：`MDM_MAGNET_ENABLED = False`。
-> 原因是这条网络里 DHT（纯 UDP）能找到的节点太少，实际可用性不稳定；
-> `.torrent` 文件下载**不受影响**（走 tracker / 直连 peer，全部是 TCP）。
-> 想恢复 magnet：把常量改成 `True` 重新编译即可，其它代码不用动；
-> 端到端测试相应加 `-WithMagnet` 参数。
+Supported
 
-**支持**
+Capability	Description
+.torrent	Single-file, multi-file; multi-file split back to individual files by offset
+magnet:	xt=urn:btih: supports 40-hex and 32-character Base32
+Metadata	magnet fetches the info dictionary from peers via the ut_metadata extension (BEP-9/10), then verifies SHA-1
+DHT	KRPC (BEP-5): find_node / get_peers. Magnet without a tracker can still find peers; uses public bootstrap nodes by default
+Resume	Completed pieces recorded in <info_hash>.mdm.bt.json (one character per piece bitmap); restart only fetches missing pieces
+tracker	HTTP / HTTPS announce, compact and dictionary peers formats
+Transfer	TCP peer connections, unencrypted, multiple peers in parallel; pipelined requests per peer, SHA-1 verification after each full piece before writing to disk
+Verification	Each piece verified against the 20-byte SHA-1 in the torrent; bad pieces discarded and re-downloaded
+Not supported (explicit boundaries to avoid false expectations)
 
-| 能力 | 说明 |
-|---|---|
-| `.torrent` | 单文件、多文件；多文件按偏移拆回各文件 |
-| `magnet:` | `xt=urn:btih:` 支持 40 位十六进制和 32 位 Base32 |
-| 元数据 | magnet 通过 `ut_metadata` 扩展（BEP-9/10）从 peer 拉取 info 字典，拿到后校验 SHA-1 |
-| DHT | KRPC（BEP-5）：find_node / get_peers。**没带 tracker 的 magnet 也能找到 peer**；默认用公共 bootstrap 节点 |
-| 断点续传 | 完成块记在 <info_hash>.mdm.bt.json（每块一个字符的位图），重新开始只补剩下的块 |
-| tracker | HTTP / HTTPS 的 `announce`，compact 与字典两种 peers 格式 |
-| 传输 | TCP 对等连接、不加密、多 peer 并行；每个 peer 流水线请求，收齐整块后 SHA-1 校验再落盘 |
-| 校验 | 每块按种子里 20 字节的 SHA-1 校验，坏块丢弃重下 |
+PEX (peer exchange): DHT is sufficient; PEX not implemented;
 
-**不支持**（明确边界，避免误期待）
+UDP tracker (udp://), uTP, protocol encryption (MSE/PE);
 
-- PEX（节点交换）：DHT 已经够用，PEX 没做；
-- UDP tracker（`udp://`）、uTP、协议加密（MSE/PE）；
-- 做种（只下载不上传）、限速、endgame；
-- announce_peer：不会告诉 DHT「我有这个种子」。
+Seeding (download only, no upload), rate limiting, endgame;
 
-**断点续传**
+announce_peer: does not tell DHT "I have this torrent".
 
-暂停、退出程序、甚至断网重来都行：已完成的块记录在目标目录的 <info_hash>.mdm.bt.json 里，
-下次开始会读回位图，只补剩下的块，最终仍按每块的 SHA-1 校验。
+Resume
 
-**添加方式**
+Pause, exit the program, or even reconnect after network loss—all work: completed pieces are recorded in <info_hash>.mdm.bt.json in the target directory; next start reads back the bitmap and only fetches missing pieces, still verifying each piece's SHA-1 at the end.
 
-「新建下载」里一行一个，可以混着写：
+How to Add
 
-```
+In "New Download", one per line, can be mixed:
+
+text
 https://example.com/a.zip
-magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=xx&tr=http%3A%2F%2Ftracker%2Fannounce
-D:\downloads\some.torrent
-```
-
-BT 任务的「地址」列显示 magnet 或种子路径；「详情」里的分块图按「块」显示（每块一条连接的颜色），多文件种子会按偏移拆到各个文件。
